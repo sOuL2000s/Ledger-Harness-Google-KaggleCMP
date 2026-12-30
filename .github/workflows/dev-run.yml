@@ -64,6 +64,18 @@ jobs:
       - name: Install Harbor
         run: uv tool install harbor==0.20.0 --with websockets
 
+      - name: Check HF token (prints only length and HTTP codes, never the value)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          echo "token length: ${#HF_TOKEN}"
+          case "$HF_TOKEN" in hf_*) echo "starts with hf_: yes";; *) echo "starts with hf_: NO";; esac
+          case "$HF_TOKEN" in *[[:space:]]*) echo "contains whitespace: YES (remove it from the secret)";; *) echo "contains whitespace: no";; esac
+          code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/api/whoami-v2)
+          echo "whoami HTTP: $code"
+          code=$(curl -s -o /dev/null -w "%{http_code}" -I -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/datasets/google/physical-engineerings-last-exam/resolve/a10b6d1b56534e2b029615b9df903e13d0a20ad7/README.md)
+          echo "dataset README HTTP: $code (200 = access granted)"
+
       - name: Write local.env (keys come from secrets and are never printed)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
