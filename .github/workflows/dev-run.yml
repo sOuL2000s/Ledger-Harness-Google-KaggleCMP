@@ -1,0 +1,153 @@
+name: PLE dev run
+
+# Runs the official dev set. Each task runs in its own job, then one job merges
+# the artifacts, validates them with the kit, commits them, and publishes a release.
+# Secrets needed: GEMINI_API_KEY and HF_TOKEN (Settings > Secrets and variables > Actions).
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "Comma-separated task ids. Leave empty for all 29."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  ALL_TASKS: "data-hall-mep-routing,fire-test-validation-memo,data-hall-mep-routing-offset,eor-review-corrections,foundation-strategy,landscape-sheet-revision,data-center-site-model,engineers-estimate-check,footing-settlement-verification,solar-supplemental-review,solar-witness-test-package,frame-extension-method,fire-solve-convergence,les-mesh-resolution,mv-conveyance-study,data-hall-device-takeoff,division-26-specifications,heat-rejection-life-cycle-cost,cooling-water-flush-plan,wind-diaphragm-shear,seismic-diaphragm-shear,roof-deck-design,fill-compaction-acceptance,shoring-design-verification,emergency-spillway-check,pre-application-capacity-response,permission-to-operate-memo,backfeed-energization-reply,lv-cable-sizing"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          INPUT_TASKS: ${{ inputs.tasks }}
+        run: |
+          TASKS="${INPUT_TASKS:-$ALL_TASKS}"
+          MATRIX=$(printf '%s\n' "$TASKS" | tr ',' '\n' | sed '/^[[:space:]]*$/d' | jq -R . | jq -sc '{task: .}')
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "Tasks: $MATRIX"
+
+  dev:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # Set a repository variable RUNNER (for example a larger runner label) if
+    # the free runner runs out of disk or memory on a heavy task.
+    runs-on: ${{ vars.RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af || true
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          path: my-harness
+
+      - uses: actions/checkout@v4
+        with:
+          repository: google-research/ple
+          path: ple
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install Harbor
+        run: uv tool install harbor==0.20.0 --with websockets
+
+      - name: Write local.env (keys come from secrets and are never printed)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          {
+            echo "GEMINI_API_KEY=$GEMINI_API_KEY"
+            echo "HF_TOKEN=$HF_TOKEN"
+            echo "JUDGE_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/"
+            echo "JUDGE_API_KEY=$GEMINI_API_KEY"
+            echo "JUDGE_MODEL=gemini-3.8-flash"
+          } > ple/local.env
+
+      - name: Run task ${{ matrix.task }}
+        working-directory: ple
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run python eval/run.py ../my-harness --tasks "${{ matrix.task }}" --env-file local.env
+
+      - name: Upload this task's artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-${{ matrix.task }}
+          path: my-harness/artifacts
+          if-no-files-found: warn
+          retention-days: 14
+
+  merge:
+    needs: dev
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: my-harness
+
+      - uses: actions/checkout@v4
+        with:
+          repository: google-research/ple
+          path: ple
+
+      - uses: astral-sh/setup-uv@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: artifacts-*
+          path: incoming
+
+      - name: Merge task folders and manifests
+        run: |
+          shopt -s nullglob dotglob
+          mkdir -p my-harness/artifacts
+          manifests=()
+          for d in incoming/artifacts-*; do
+            for item in "$d"/*; do
+              [ "$(basename "$item")" = "manifest.json" ] && continue
+              cp -r "$item" my-harness/artifacts/
+            done
+            [ -f "$d/manifest.json" ] && manifests+=("$d/manifest.json")
+          done
+          if [ ${#manifests[@]} -eq 0 ]; then
+            echo "No task produced artifacts. Check the dev job logs."; exit 1
+          fi
+          jq -s '.[0] as $base | $base | .tasks = (map(.tasks) | add)' "${manifests[@]}" > my-harness/artifacts/manifest.json
+
+      - name: Check the artifacts with the official kit
+        working-directory: ple
+        run: uv run python -m kit artifacts ../my-harness
+
+      - name: Commit artifacts and publish a release
+        working-directory: my-harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "PLE dev artifacts (run ${GITHUB_RUN_NUMBER})" || echo "Nothing new to commit"
+          git push
+          echo "Commit to use in the writeup: $(git rev-parse HEAD)"
+          zip -r "$GITHUB_WORKSPACE/dev-artifacts.zip" artifacts
+          gh release create "dev-run-${GITHUB_RUN_NUMBER}" "$GITHUB_WORKSPACE/dev-artifacts.zip" \
+            --title "Dev run ${GITHUB_RUN_NUMBER}" \
+            --notes "Commit: $(git rev-parse HEAD)"
