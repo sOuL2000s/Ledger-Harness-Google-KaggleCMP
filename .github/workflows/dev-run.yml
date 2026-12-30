@@ -37,7 +37,7 @@ jobs:
     needs: plan
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 4
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     # Set a repository variable RUNNER (for example a larger runner label) if
     # the free runner runs out of disk or memory on a heavy task.
