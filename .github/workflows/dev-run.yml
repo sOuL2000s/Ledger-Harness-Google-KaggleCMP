@@ -80,8 +80,10 @@ jobs:
           case "$HF_TOKEN" in *[[:space:]]*) echo "contains whitespace: YES (remove it from the secret)";; *) echo "contains whitespace: no";; esac
           code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/api/whoami-v2)
           echo "whoami HTTP: $code"
-          code=$(curl -s -o /dev/null -w "%{http_code}" -I -H "Authorization: Bearer $HF_TOKEN" "https://huggingface.co/datasets/$DATASET_REPO/resolve/$DATASET_REV/README.md")
-          echo "dataset README HTTP: $code (200 = access granted)"
+          fp=$(printf '%s' "$HF_TOKEN" | sha256sum | cut -c1-12)
+          echo "token fingerprint (sha256, first 12 hex): $fp"
+          code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $HF_TOKEN" "https://huggingface.co/datasets/$DATASET_REPO/resolve/$DATASET_REV/tasks/wind-diaphragm-shear/task.toml")
+          echo "gated file GET (task.toml) HTTP: $code (200 = access granted; 403 = account not authorized)"
 
       - name: Download this task (plain HTTP, pinned commit)
         env:
