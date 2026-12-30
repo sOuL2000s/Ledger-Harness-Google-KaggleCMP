@@ -86,7 +86,7 @@ jobs:
       - name: Download this task (plain HTTP, pinned commit)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python3 my-harness/ci/fetch_task.py "${{ matrix.task }}" "$GITHUB_WORKSPACE/dev-tasks" --repo "$DATASET_REPO" --rev "$DATASET_REV"
+        run: uv run --no-project --with huggingface-hub python3 my-harness/ci/fetch_task.py "${{ matrix.task }}" "$GITHUB_WORKSPACE/dev-tasks" --repo "$DATASET_REPO" --rev "$DATASET_REV"
 
       - name: Write local.env (keys come from secrets and are never printed)
         env:
