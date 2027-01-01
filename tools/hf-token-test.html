@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hugging Face token test</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 30px auto; padding: 0 16px; color: #222; }
+  input { width: 100%; padding: 8px; font-family: monospace; box-sizing: border-box; }
+  button { padding: 10px 18px; margin-top: 10px; cursor: pointer; }
+  pre { background: #111; color: #e6e6e6; padding: 12px; overflow: auto; white-space: pre-wrap; word-break: break-word; border-radius: 6px; }
+  .ok { color: #0a7d2c; font-weight: bold; }
+  .bad { color: #b00020; font-weight: bold; }
+  .note { color: #555; font-size: 0.9em; }
+</style>
+</head>
+<body>
+<h2>Hugging Face token test</h2>
+<p class="note">Paste your token below. It is used only in this page, sent only to huggingface.co, never stored, and cleared from the box after the test.</p>
+
+<input id="token" type="password" placeholder="hf_..." autocomplete="off">
+<button id="go">Test token</button>
+
+<div id="summary"></div>
+<h3>Full details</h3>
+<pre id="out">Waiting for a token...</pre>
+
+<p class="note">If the result says <b>Failed to fetch</b>, the browser blocked the request. Use the terminal instead (Cloud Shell or any Linux/Mac terminal):<br>
+<code>export HF_TOKEN=hf_...</code><br>
+<code>curl -s -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/api/whoami-v2 | python3 -m json.tool</code><br>
+<code>curl -s -o /dev/null -w "%{http_code}\n" -I -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/datasets/google/physical-engineerings-last-exam/resolve/a10b6d1b56534e2b029615b9df903e13d0a20ad7/tasks/wind-diaphragm-shear/task.toml</code>
+<br>200 means access is granted; 401 or 403 means the token cannot read the gated dataset.</p>
+
+<script>
+const DATASET = "google/physical-engineerings-last-exam";
+const REVISION = "a10b6d1b56534e2b029615b9df903e13d0a20ad7"; // the commit your dev run used
+const $ = (id) => document.getElementById(id);
+
+async function call(url, token, method = "GET") {
+  const res = await fetch(url, { method, headers: { Authorization: "Bearer " + token } });
+  const text = await res.text();
+  let body;
+  try { body = JSON.parse(text); } catch (e) { body = text ? text.slice(0, 500) : null; }
+  return { url, method, status: res.status, ok: res.ok, body };
+}
+
+function line(cls, text) {
+  return `<div class="${cls}">${text}</div>`;
+}
+
+$("go").onclick = async () => {
+  const token = $("token").value.trim();
+  if (!token) {
+    $("summary").innerHTML = line("bad", "Paste a token first.");
+    return;
+  }
+  $("out").textContent = "Checking...";
+  let fp = "n/a";
+  try {
+    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+    fp = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
+  } catch (e) {}
+  $("summary").innerHTML = "";
+
+  const report = {};
+  try {
+    report.whoami = await call("https://huggingface.co/api/whoami-v2", token);
+    report.dataset_info = await call(`https://huggingface.co/api/datasets/${DATASET}`, token);
+    report.dataset_files_at_pinned_commit = await call(
+      `https://huggingface.co/api/datasets/${DATASET}/tree/${REVISION}?recursive=true&limit=1000`, token);
+    report.task_file_access_check = await call(
+      `https://huggingface.co/datasets/${DATASET}/resolve/${REVISION}/tasks/wind-diaphragm-shear/task.toml`, token, "GET");
+  } catch (err) {
+    report.error = String(err) + " (Failed to fetch means the browser blocked the request; use the terminal method below.)";
+  }
+
+  // Build a short summary from the raw results.
+  const lines = [`Token fingerprint (sha256, first 12 hex): ${fp}. Compare with the GitHub diagnostic.`];
+  const w = report.whoami;
+  if (w && w.ok) {
+    const b = w.body || {};
+    lines.push(line("ok", `Token is valid. Account: ${b.name || "?"} (${b.type || "?"})`));
+    const at = (b.auth && b.auth.accessToken) || {};
+    lines.push(`Token name: ${at.displayName || "?"}`);
+    lines.push(`Token role: ${at.role || "?"}`);
+    const gatedPerm = JSON.stringify(b).match(/"canReadGatedRepos"\s*:\s*(true|false)/);
+    if (gatedPerm) {
+      lines.push(gatedPerm[1] === "true"
+        ? line("ok", "Fine-grained permission: can read gated repos = true")
+        : line("bad", "Fine-grained permission: can read gated repos = false. Add it to this token."));
+    } else {
+      lines.push("No fine-grained gated-repo flag found (classic read tokens don't have one).");
+    }
+  } else if (w) {
+    lines.push(line("bad", `Token rejected by Hugging Face (HTTP ${w.status}). Create a new token and check for stray spaces.`));
+  }
+
+  const d = report.dataset_info;
+  if (d && d.ok && d.body) {
+    lines.push(`Dataset: ${d.body.id || DATASET}, gated: ${String(d.body.gated)}, private: ${String(d.body.private)}`);
+  } else if (d) {
+    lines.push(line("bad", `Dataset info request failed (HTTP ${d.status}).`));
+  }
+
+  const r = report.task_file_access_check;
+  if (r) {
+    if (r.status === 200) {
+      lines.push(line("ok", `Gated task file: GRANTED (HTTP 200). The dev run should be able to download the tasks.`));
+    } else if (r.status === 401 || r.status === 403) {
+      lines.push(line("bad", `Gated task file: DENIED (HTTP ${r.status}). Request access on the dataset page while signed in as the token's account, accept the terms, then recreate the token.`));
+    } else {
+      lines.push(line("bad", `Dataset access check returned HTTP ${r.status}.`));
+    }
+  }
+
+  // The tree endpoint returns at most 1000 entries per page, so count files
+  // from the dataset info listing instead, which covers the whole repo.
+  const sib = d && d.body && Array.isArray(d.body.siblings) ? d.body.siblings : [];
+  if (sib.length) {
+    const taskFolders = new Set(
+      sib.map((s) => s.rfilename || "").filter((f) => f.startsWith("tasks/")).map((f) => f.split("/")[1]));
+    lines.push(`Files in the dataset: ${sib.length}, task folders: ${taskFolders.size}`);
+  }
+
+  if (report.error) lines.push(line("bad", report.error));
+
+  $("summary").innerHTML = lines.join("<br>");
+  // Shorten the file list in the raw dump; the count is shown in the summary.
+  if (report.dataset_info && report.dataset_info.body && report.dataset_info.body.siblings) {
+    const n = report.dataset_info.body.siblings.length;
+    report.dataset_info.body.siblings = `[${n} files omitted from this dump]`;
+  }
+  $("out").textContent = JSON.stringify(report, null, 2);
+  $("token").value = "";
+};
+</script>
+</body>
+</html>

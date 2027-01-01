@@ -1,4 +1,14 @@
 __pycache__/
 *.pyc
+*.pyo
+.venv/
+venv/
 *.env
+local.env
 runs/
+dev-tasks/
+.hf_fallback/
+*.log
+outputs_to_send/
+*.zip
+.DS_Store
